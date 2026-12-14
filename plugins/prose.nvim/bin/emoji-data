@@ -1,0 +1,155 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+"""Build data/emoji.json, the list behind <leader>pe, from open datasets.
+
+    emoji-data        # download the pinned sources, write data/emoji.json
+
+Each entry is [emoji, name, keywords]: the English name from Unicode's
+emoji-test.txt, then keywords from CLDR (English, Russian, Armenian), emojilib
+and gemoji, joined by spaces. The kaomoji of telescope-symbols.nvim follow the
+emoji. data/LICENSES.txt gets each source's license text.
+
+The sources are pinned below, so a rebuild gives the same file until a pin
+changes. Skin-tone variants are left out. Downloads go through curl, because
+the python.org build of Python has no CA certificates on macOS.
+"""
+
+import json
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+EMOJI_VERSION = "18.0.0"
+CLDR = "release-49"
+EMOJILIB = "v4.0.3"
+GEMOJI = "v4.1.0"
+SYMBOLS = "a6d0127a53d39b9fc2af75bd169d288166118aec"
+
+GH = "https://raw.githubusercontent.com"
+EMOJI_TEST = f"https://www.unicode.org/Public/{EMOJI_VERSION}/emoji/emoji-test.txt"
+CLDR_FILE = GH + "/unicode-org/cldr/" + CLDR + "/common/{dir}/{lang}.xml"
+EMOJILIB_JSON = f"{GH}/muan/emojilib/{EMOJILIB}/dist/emoji-en-US.json"
+GEMOJI_JSON = f"{GH}/github/gemoji/{GEMOJI}/db/emoji.json"
+KAOMOJI_JSON = f"{GH}/nvim-telescope/telescope-symbols.nvim/{SYMBOLS}/data/telescope-sources/kaomoji.json"
+
+# CLDR's English keywords come first, then emojilib and gemoji, then the other
+# languages, so an English word wins a tie in the picker's sort.
+LANGS = ["en", "ru", "hy"]
+
+SOURCES = [
+    ("Unicode emoji-test.txt", EMOJI_TEST, EMOJI_VERSION, "Unicode License V3",
+     "https://www.unicode.org/license.txt"),
+    ("Unicode CLDR annotations (en, ru, hy)", f"https://github.com/unicode-org/cldr/tree/{CLDR}/common/annotations",
+     CLDR, "Unicode License V3", f"{GH}/unicode-org/cldr/{CLDR}/LICENSE"),
+    ("emojilib", "https://github.com/muan/emojilib", EMOJILIB, "MIT",
+     f"{GH}/muan/emojilib/{EMOJILIB}/LICENSE"),
+    ("gemoji", "https://github.com/github/gemoji", GEMOJI, "MIT",
+     f"{GH}/github/gemoji/{GEMOJI}/LICENSE"),
+    ("telescope-symbols.nvim (kaomoji)", "https://github.com/nvim-telescope/telescope-symbols.nvim", SYMBOLS, "MIT",
+     f"{GH}/nvim-telescope/telescope-symbols.nvim/{SYMBOLS}/LICENSE"),
+]
+
+SKIN_TONES = {"1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"}
+TEST_LINE = re.compile(r"^([0-9A-F ]+?)\s*; fully-qualified\s*# (\S+) E[\d.]+ (.+)$")
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+
+
+def fetch(url: str) -> bytes:
+    print("fetch", url, file=sys.stderr)
+    return subprocess.run(["curl", "-fsSL", url], capture_output=True, check=True).stdout
+
+
+def key(emoji: str) -> str:
+    """CLDR leaves out U+FE0F, emoji-test.txt keeps it: match without it."""
+    return emoji.replace("️", "")
+
+
+def emoji_list() -> list[tuple[str, str]]:
+    """(emoji, English name) for each fully-qualified emoji, in Unicode's order."""
+    out = []
+    for line in fetch(EMOJI_TEST).decode().splitlines():
+        m = TEST_LINE.match(line)
+        if m and not SKIN_TONES & set(m.group(1).split()):
+            out.append((m.group(2), m.group(3)))
+    return out
+
+
+def cldr_keywords() -> dict[str, dict[str, list[str]]]:
+    """key -> lang -> keywords. Russian and Armenian get their spoken name too."""
+    out: dict[str, dict[str, list[str]]] = {}
+    for lang in LANGS:
+        for dir in ("annotations", "annotationsDerived"):
+            root = ET.fromstring(fetch(CLDR_FILE.format(dir=dir, lang=lang)))
+            for a in root.iter("annotation"):
+                if a.get("type") == "tts" and lang == "en":
+                    continue  # the English name comes from emoji-test.txt
+                words = [w.strip() for w in (a.text or "").split("|")]
+                words = [w for w in words if w and w != "↑↑↑"]  # ↑↑↑: inherited
+                out.setdefault(key(a.get("cp", "")), {}).setdefault(lang, []).extend(words)
+    return out
+
+
+def emojilib_keywords() -> dict[str, list[str]]:
+    data = json.loads(fetch(EMOJILIB_JSON))
+    return {key(e): [w.replace("_", " ") for w in words] for e, words in data.items()}
+
+
+def gemoji_keywords() -> dict[str, list[str]]:
+    data = json.loads(fetch(GEMOJI_JSON))
+    return {key(e["emoji"]): [f":{a}:" for a in e["aliases"]] + e["tags"] for e in data}
+
+
+def merge(name: str, *lists: list[str]) -> str:
+    """Join the keywords, dropping repeats and the name itself, ignoring case."""
+    seen = {name.lower()}
+    out = []
+    for words in lists:
+        for w in words:
+            if w.lower() not in seen:
+                seen.add(w.lower())
+                out.append(w)
+    return " ".join(out)
+
+
+def licenses() -> str:
+    parts = ["The list in emoji.json is built by bin/emoji-data from these sources.\n"]
+    for name, url, pin, license, license_url in SOURCES:
+        text = fetch(license_url).decode().strip()
+        parts.append(f"\n== {name} ==\nURL: {url}\nPin: {pin}\nLicense: {license}\n\n{text}\n")
+    return "".join(parts)
+
+
+def main() -> None:
+    cldr = cldr_keywords()
+    lib = emojilib_keywords()
+    gem = gemoji_keywords()
+
+    entries = []
+    for emoji, name in emoji_list():
+        k = key(emoji)
+        lang = cldr.get(k, {})
+        words = merge(name, lang.get("en", []), lib.get(k, []), gem.get(k, []), lang.get("ru", []), lang.get("hy", []))
+        entries.append([emoji, name, words])
+    n_emoji = len(entries)
+
+    kaomoji = json.loads(fetch(KAOMOJI_JSON))
+    entries += [[text.strip(), words, "kaomoji emoticon"] for text, words in kaomoji]
+
+    # One entry per line, so a rebuild gives a readable diff.
+    lines = ",\n".join(json.dumps(e, ensure_ascii=False) for e in entries)
+    DATA.mkdir(exist_ok=True)
+    out = DATA / "emoji.json"
+    out.write_text(f"[\n{lines}\n]\n", encoding="utf-8")
+    (DATA / "LICENSES.txt").write_text(licenses(), encoding="utf-8")
+
+    print(f"{n_emoji} emoji, {len(kaomoji)} kaomoji, {out.stat().st_size:,} bytes -> {out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -13,7 +13,7 @@ Tools for writing prose in Neovim. Each one answers a different question.
 | Roles     | Who does what to whom?          | `<leader>pg`, `:ProseRoles [status\|stop]`, `]v` / `[v`, `]o` / `[o` | `uv`            |
 | Patterns  | What could be clearer?          | `<leader>pp`, `:ProsePatterns`, `]d` / `[d` | `uv`; WordNet (optional) |
 | Keyboard  | Type Armenian or Russian?       | `<leader>k` picker, `<C-^>` in Insert | `telescope.nvim` (optional) |
-| Emoji     | Which emoji is that?            | `<leader>pe`, `:Emoji`                | `telescope.nvim`, `telescope-symbols.nvim` |
+| Emoji     | Which emoji is that?            | `<leader>pe`, `:Emoji`                | `telescope.nvim`     |
 
 `:checkhealth prose` reports which of these tools are installed.
 
@@ -28,11 +28,13 @@ lua/prose/highlight.lua     mini.hipatterns highlighters
 lua/prose/roles.lua         the shared parser's client; subject/action/object colouring
 lua/prose/patterns.lua      bad-pattern flags as diagnostics, from the same parse
 lua/prose/layout.lua        keyboard layout switching
-lua/prose/emoji.lua         emoji picker (Telescope's symbols picker)
+lua/prose/emoji.lua         emoji picker, matching names and keywords
 lua/prose/health.lua        :checkhealth prose
 keymap/                     Armenian keymap matching the macOS HM QWERTY layout
 bin/syn, bin/fill, bin/roles  command-line tools; setup() puts bin/ on $PATH
+bin/emoji-data              rebuilds data/emoji.json from the sources it pins
 patterns/                   the pattern checks bin/roles runs, and their word lists
+data/emoji.json             the emoji list with keywords; data/LICENSES.txt has its sources' licenses
 vale/                       Vale config and the Prompt style
 ```
 
@@ -153,6 +155,6 @@ What to expect:
 
 The keyboard layouts use Vim's `'keymap'`, so the OS layout stays on English and Normal-mode commands keep working. The `<leader>k` picker opens in Normal mode: pick with j/k or the arrows and Enter, or press a layout's key. Without Telescope it falls back to `vim.ui.select`. The Armenian keymap's Option-layer letters (ը, շ, է, …) need a terminal that sends Option as Alt, such as iTerm2 with Option set to Esc+.
 
-`<leader>pe` opens Telescope's symbols picker on the emoji list from [telescope-symbols.nvim](https://github.com/nvim-telescope/telescope-symbols.nvim); add it to Telescope's `dependencies`. Search by English name ("thumbs up", "red heart"); Enter inserts the emoji after the cursor.
+`<leader>pe` opens an emoji picker. It matches each emoji's English name and its keywords in English, Russian and Armenian, so `kitten`, `лайк` and `կատու` all find one; GitHub's `:shortcodes:` such as `:tada:` work too. The keywords show dimmed after the name. After the 1,923 emoji come 44 kaomoji such as (╯°□°）╯︵ ┻━┻; type `kaomoji` to list them. Enter inserts your choice after the cursor. `bin/emoji-data` builds the list, `data/emoji.json`, from Unicode's emoji list, the [CLDR](https://cldr.unicode.org) keywords, [emojilib](https://github.com/muan/emojilib), [gemoji](https://github.com/github/gemoji) and the kaomoji of [telescope-symbols.nvim](https://github.com/nvim-telescope/telescope-symbols.nvim). It pins each source to a release, so a rebuild changes nothing until you move a pin. It leaves out skin-tone variants.
 
 The global spell list is personal data. It defaults to `spell/en.utf-8.add` in your config, not in this plugin.
